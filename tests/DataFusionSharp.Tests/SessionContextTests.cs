@@ -50,11 +50,11 @@ public sealed class SessionContextTests : IDisposable
         // Arrange
         using var context = _runtime.CreateSessionContext();
         var fakePath = Path.Combine(Path.GetTempPath(), $"non_existent_{Guid.NewGuid():N}.csv");
-        await context.RegisterCsvAsync("ghost_table", fakePath); // It will not fail immediately
-
-        // Act & Assert
+        // Act & Assert: DataFusion up to 53 accepted the registration and failed on collect; from 55 the registration
+        // itself fails, as it infers the schema from the (empty) location. Either way the missing file surfaces.
         await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
+            await context.RegisterCsvAsync("ghost_table", fakePath);
             using var df = await context.SqlAsync("SELECT * FROM ghost_table");
             await df.CollectAsync();
         });
