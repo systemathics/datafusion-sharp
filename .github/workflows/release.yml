@@ -173,33 +173,5 @@ jobs:
           path: packages/*
           retention-days: 30
 
-  publish:
-    name: Publish to Nexus
-    needs: pack
-    runs-on: ubuntu-22.04
-    # The environment holds the Nexus API key (secret NEXUS_NUGET_API_KEY) and can require an approval before anything is pushed
-    environment: nexus
-    steps:
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Download NuGet Package
-        uses: actions/download-artifact@v7
-        with:
-          name: nuget-package
-          path: packages
-
-      - name: Push
-        env:
-          NEXUS_NUGET_API_KEY: ${{ secrets.NEXUS_NUGET_API_KEY }}
-          NEXUS_NUGET_SOURCE: ${{ vars.NEXUS_NUGET_SOURCE || 'https://nexus3.systemathics.io:8443/repository/systemathics-internal/' }}
-        run: |
-          if [[ -z "$NEXUS_NUGET_API_KEY" ]]; then
-            echo "::error::No NEXUS_NUGET_API_KEY in the nexus environment: the packages stay a run artifact"; exit 1
-          fi
-          # A version already on the feed is an error, not a skip: a tag is published once
-          for package in packages/*.nupkg; do
-            dotnet nuget push "$package" --source "$NEXUS_NUGET_SOURCE" --api-key "$NEXUS_NUGET_API_KEY"
-          done
+  # No push from here: Nexus (nexus3.systemathics.io) is on our private network, out of the runners' reach. The run artifact
+  # nuget-package is pushed from inside (SYSTEMATHICS.md, Release)
