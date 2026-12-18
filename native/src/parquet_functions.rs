@@ -103,7 +103,7 @@ async fn footers(state: &dyn Session, location: &str) -> Result<Vec<(ObjectMeta,
 
 /// Whether every data page of a chunk is dictionary encoded, so that its dictionary holds all its values: from the page encoding
 /// statistics when the writer wrote them, otherwise from the encodings (a chunk using PLAIN besides a dictionary may have fallen back;
-/// with only v2's RLE_DICTIONARY, PLAIN is also the dictionary page's own encoding, so that case is not decided). None: unknown.
+/// with only v2's `RLE_DICTIONARY`, PLAIN is also the dictionary page's own encoding, so that case is not decided). None: unknown.
 fn all_dictionary_encoded(column: &ColumnChunkMetaData) -> Option<bool> {
     if column.dictionary_page_offset().is_none() {
         return Some(false);
@@ -127,31 +127,31 @@ fn all_dictionary_encoded(column: &ColumnChunkMetaData) -> Option<bool> {
 // From datafusion-cli 56.0.0 (src/functions.rs, Apache-2.0): the same text for the same statistics as the CLI's parquet_metadata.
 fn convert_parquet_statistics(value: &Statistics, converted_type: ConvertedType) -> (Option<String>, Option<String>) {
     match (value, converted_type) {
-        (Statistics::Boolean(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
-        (Statistics::Int32(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
-        (Statistics::Int64(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
-        (Statistics::Int96(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
-        (Statistics::Float(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
-        (Statistics::Double(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
+        (Statistics::Boolean(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
+        (Statistics::Int32(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
+        (Statistics::Int64(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
+        (Statistics::Int96(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
+        (Statistics::Float(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
+        (Statistics::Double(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
         (Statistics::ByteArray(val), ConvertedType::UTF8) => {
             (val.min_opt().map(byte_array_to_string), val.max_opt().map(byte_array_to_string))
         }
-        (Statistics::ByteArray(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
+        (Statistics::ByteArray(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
         (Statistics::FixedLenByteArray(val), ConvertedType::UTF8) => {
             (val.min_opt().map(fixed_len_byte_array_to_string), val.max_opt().map(fixed_len_byte_array_to_string))
         }
-        (Statistics::FixedLenByteArray(val), _) => (val.min_opt().map(|v| v.to_string()), val.max_opt().map(|v| v.to_string())),
+        (Statistics::FixedLenByteArray(val), _) => (val.min_opt().map(std::string::ToString::to_string), val.max_opt().map(std::string::ToString::to_string)),
     }
 }
 
 /// Convert to a string if it has utf8 encoding, otherwise print bytes directly (datafusion-cli)
 fn byte_array_to_string(val: &ByteArray) -> String {
-    val.as_utf8().map(|s| s.to_string()).unwrap_or_else(|_e| val.to_string())
+    val.as_utf8().map_or_else(|_e| val.to_string(), std::string::ToString::to_string)
 }
 
 /// Convert to a string if it has utf8 encoding, otherwise print bytes directly (datafusion-cli)
 fn fixed_len_byte_array_to_string(val: &FixedLenByteArray) -> String {
-    val.as_utf8().map(|s| s.to_string()).unwrap_or_else(|_e| val.to_string())
+    val.as_utf8().map_or_else(|_e| val.to_string(), std::string::ToString::to_string)
 }
 
 /// What a table function computes when its table is scanned (the files are read when the query runs, not when it is planned).
@@ -248,6 +248,7 @@ impl TableFunctionImpl for ParquetMetadataFunction {
     }
 }
 
+#[allow(clippy::cast_possible_wrap, clippy::too_many_lines)] // a footer's indices and counts fit in i64 (the CLI casts them alike); one builder per CLI column
 async fn metadata_batch(state: &dyn Session, location: &str, schema: SchemaRef) -> Result<RecordBatch> {
     let footers = footers(state, location).await?;
 
@@ -407,6 +408,7 @@ impl Length for FileRange {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)] // offsets into the bytes read, checked against their length
 impl ChunkReader for FileRange {
     type T = bytes::buf::Reader<Bytes>;
 
@@ -442,9 +444,12 @@ async fn read_dictionary(store: &dyn ObjectStore, file: &ObjectMeta, column: &Co
             column.column_path()
         )));
     }
-    let bytes = store.get_range(&file.location, start as u64..end as u64).await?;
-    let range = Arc::new(FileRange { start: start as u64, bytes });
-    let mut pages = SerializedPageReader::new(range, column, num_rows as usize, None)?;
+    let invalid = |what: &str, value: i64| DataFusionError::Execution(format!("{}: column {}: invalid {what} {value}", file.location, column.column_path()));
+    let (start, end) = (u64::try_from(start).map_err(|_| invalid("dictionary page offset", start))?, u64::try_from(end).map_err(|_| invalid("data page offset", end))?);
+    let num_rows = usize::try_from(num_rows).map_err(|_| invalid("row count", num_rows))?;
+    let bytes = store.get_range(&file.location, start..end).await?;
+    let range = Arc::new(FileRange { start, bytes });
+    let mut pages = SerializedPageReader::new(range, column, num_rows, None)?;
     let page = pages.get_next_page()?;
     let Some(Page::DictionaryPage { buf, num_values, encoding, .. }) = page else {
         return Err(DataFusionError::Execution(format!(
@@ -482,6 +487,7 @@ struct ChunkDictionary {
     complete: bool,
 }
 
+#[allow(clippy::cast_possible_wrap)] // a footer's indices and counts fit in i64 (the CLI casts them alike)
 async fn file_dictionaries(state: &dyn Session, store: &dyn ObjectStore, file: &ObjectMeta, column_name: &str) -> Result<Vec<ChunkDictionary>> {
     let metadata = footer(state, store, file).await?;
     let mut chunks = Vec::new();
@@ -596,7 +602,7 @@ impl TableFunctionImpl for ParquetSchemaFunction {
     }
 }
 
-fn time_unit(unit: &TimeUnit) -> &'static str {
+fn time_unit(unit: TimeUnit) -> &'static str {
     match unit {
         TimeUnit::MILLIS => "MILLIS",
         TimeUnit::MICROS => "MICROS",
@@ -609,8 +615,8 @@ fn logical_type_text(logical_type: &LogicalType) -> String {
     match logical_type {
         LogicalType::Integer(IntType { bit_width, is_signed }) => format!("INTEGER({bit_width},{is_signed})"),
         LogicalType::Decimal(DecimalType { scale, precision }) => format!("DECIMAL({precision},{scale})"),
-        LogicalType::Timestamp(t) => format!("TIMESTAMP({},{})", time_unit(&t.unit), t.is_adjusted_to_u_t_c),
-        LogicalType::Time(t) => format!("TIME({},{})", time_unit(&t.unit), t.is_adjusted_to_u_t_c),
+        LogicalType::Timestamp(t) => format!("TIMESTAMP({},{})", time_unit(t.unit), t.is_adjusted_to_u_t_c),
+        LogicalType::Time(t) => format!("TIME({},{})", time_unit(t.unit), t.is_adjusted_to_u_t_c),
         LogicalType::Date => "DATE".to_string(),
         LogicalType::Bson => "BSON".to_string(),
         LogicalType::Json => "JSON".to_string(),
@@ -625,6 +631,7 @@ fn logical_type_text(logical_type: &LogicalType) -> String {
     }
 }
 
+#[allow(clippy::cast_possible_wrap)] // a footer's indices and counts fit in i64 (the CLI casts them alike)
 async fn schema_batch(state: &dyn Session, location: &str, schema: SchemaRef) -> Result<RecordBatch> {
     let footers = footers(state, location).await?;
     let parquet = &state.config_options().execution.parquet;
@@ -654,7 +661,7 @@ async fn schema_batch(state: &dyn Session, location: &str, schema: SchemaRef) ->
         let table = if parquet.binary_as_string { transform_binary_to_string(&arrow) } else { arrow.clone() };
         let table = if parquet.schema_force_view_types { transform_schema_to_view(&table) } else { table };
         for (index, column) in descr.columns().iter().enumerate() {
-            filename.append_value(file.location.to_string());
+            filename.append_value(&file.location);
             created_by.append_option(file_metadata.created_by());
             column_id.append_value(index as i64);
             path_in_schema.append_value(column.path().string());
@@ -668,23 +675,20 @@ async fn schema_batch(state: &dyn Session, location: &str, schema: SchemaRef) ->
             scale.append_option(decimal.then(|| column.type_scale()));
             let info = column.self_type().get_basic_info();
             repetition.append_value(if info.has_repetition() { info.repetition().to_string() } else { "REQUIRED".to_string() });
-            max_definition_level.append_value(column.max_def_level() as i32);
-            max_repetition_level.append_value(column.max_rep_level() as i32);
+            max_definition_level.append_value(i32::from(column.max_def_level()));
+            max_repetition_level.append_value(i32::from(column.max_rep_level()));
             field_id.append_option(info.has_id().then(|| info.id()));
             sort_order.append_value(format!("{:?}", column.sort_order()));
             let parts = column.path().parts();
             let top = |schema: &Schema| (parts.len() == 1).then(|| schema.field_with_name(&parts[0]).ok()).flatten().cloned();
-            match (top(&arrow), top(&table)) {
-                (Some(a), Some(t)) => {
-                    arrow_type.append_value(a.data_type().to_string());
-                    table_type.append_value(t.data_type().to_string());
-                    nullable.append_value(t.is_nullable());
-                }
-                _ => {
-                    arrow_type.append_null();
-                    table_type.append_null();
-                    nullable.append_null();
-                }
+            if let (Some(a), Some(t)) = (top(&arrow), top(&table)) {
+                arrow_type.append_value(a.data_type().to_string());
+                table_type.append_value(t.data_type().to_string());
+                nullable.append_value(t.is_nullable());
+            } else {
+                arrow_type.append_null();
+                table_type.append_null();
+                nullable.append_null();
             }
         }
     }
