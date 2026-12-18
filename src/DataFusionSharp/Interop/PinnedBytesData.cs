@@ -29,7 +29,7 @@ internal readonly ref struct PinnedBytesData : IDisposable
         _handle?.Dispose();
     }
     
-    public static PinnedBytesData FromMemory(Memory<byte> bytes)
+    public static PinnedBytesData FromMemory(ReadOnlyMemory<byte> bytes)
     {
         var handle = bytes.Pin();
         return new PinnedBytesData(handle, bytes.Length);
