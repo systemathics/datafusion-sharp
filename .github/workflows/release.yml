@@ -10,8 +10,31 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  guard:
+    name: Check Tag
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      # The tag says which DataFusion the package wraps (v<upstream version>-df<DataFusion major>.<n>, SYSTEMATHICS.md): refuse a tag that does not
+      # match the DataFusion locked in native/Cargo.lock, as v0.6.3-mimalloc.2 was a DataFusion 55 build named after 0.6.3
+      - name: Tag Matches Cargo.lock
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-df([0-9]+)\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' is not v<upstream version>-df<DataFusion major>.<n>"; exit 1
+          fi
+          tagged="${BASH_REMATCH[1]}"
+          locked=$(awk '/^name = "datafusion"$/ { getline; gsub(/version = |"/, ""); print; exit }' native/Cargo.lock)
+          echo "Tag $tag, DataFusion locked $locked"
+          if [[ "${locked%%.*}" != "$tagged" ]]; then
+            echo "::error::Tag says DataFusion $tagged, native/Cargo.lock locks $locked"; exit 1
+          fi
+
   pack-build-native:
     name: Build Native
+    needs: guard
     strategy:
       matrix:
         include:
@@ -48,7 +71,7 @@ jobs:
 
       - name: Build Native Library
         working-directory: native
-        run: cargo build --target ${{ matrix.target }} --profile release --lib
+        run: cargo build --target ${{ matrix.target }} --profile release --lib --locked
 
       - name: (Linux) Prepare Native Library Artifacts
         if: runner.os == 'Linux'
@@ -73,6 +96,7 @@ jobs:
 
   pack-build-native-musl:
     name: Build Native (x86_64-unknown-linux-musl, alpine)
+    needs: guard
     runs-on: ubuntu-22.04
     # Built on Alpine itself, so that the C code built along (mimalloc, compression, TLS) is compiled against musl, not cross-compiled
     container: rust:alpine
@@ -88,7 +112,7 @@ jobs:
         working-directory: native
         env:
           PROTOC: /usr/bin/protoc
-        run: cargo build --target x86_64-unknown-linux-musl --profile release --lib
+        run: cargo build --target x86_64-unknown-linux-musl --profile release --lib --locked
 
       - name: Prepare Native Library Artifacts
         run: |
@@ -128,9 +152,54 @@ jobs:
       - name: Pack DataFusionSharp.Data NuGet Package
         run: dotnet pack src/DataFusionSharp.Data/DataFusionSharp.Data.csproj -c Release -p:BuildNativeLib=false -o ./packages
 
+      # The csproj packs a runtime only when its library exists: a package missing one would still pack. Check all four are in, with the tag's version
+      - name: Check Packages
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          package="packages/Systemathics.DataFusionSharp.$version.nupkg"
+          test -f "$package" || { echo "::error::$package not packed (MinVer version differs from the tag?)"; ls packages; exit 1; }
+          test -f "packages/Systemathics.DataFusionSharp.Data.$version.nupkg" || { echo "::error::Systemathics.DataFusionSharp.Data $version not packed"; ls packages; exit 1; }
+          contents=$(unzip -Z1 "$package")
+          for runtime in linux-x64/native/libdatafusion_sharp_native.so linux-arm64/native/libdatafusion_sharp_native.so \
+                         linux-musl-x64/native/libdatafusion_sharp_native.so win-x64/native/datafusion_sharp_native.dll; do
+            grep -qx "runtimes/$runtime" <<<"$contents" || { echo "::error::$package has no runtimes/$runtime"; exit 1; }
+          done
+          grep '^runtimes/' <<<"$contents"
+
       - name: Upload NuGet Package
         uses: actions/upload-artifact@v6
         with:
           name: nuget-package
           path: packages/*
           retention-days: 30
+
+  publish:
+    name: Publish to Nexus
+    needs: pack
+    runs-on: ubuntu-22.04
+    # The environment holds the Nexus API key (secret NEXUS_NUGET_API_KEY) and can require an approval before anything is pushed
+    environment: nexus
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Download NuGet Package
+        uses: actions/download-artifact@v7
+        with:
+          name: nuget-package
+          path: packages
+
+      - name: Push
+        env:
+          NEXUS_NUGET_API_KEY: ${{ secrets.NEXUS_NUGET_API_KEY }}
+          NEXUS_NUGET_SOURCE: ${{ vars.NEXUS_NUGET_SOURCE || 'https://nexus3.systemathics.io:8443/repository/systemathics-internal/' }}
+        run: |
+          if [[ -z "$NEXUS_NUGET_API_KEY" ]]; then
+            echo "::error::No NEXUS_NUGET_API_KEY in the nexus environment: the packages stay a run artifact"; exit 1
+          fi
+          # A version already on the feed is an error, not a skip: a tag is published once
+          for package in packages/*.nupkg; do
+            dotnet nuget push "$package" --source "$NEXUS_NUGET_SOURCE" --api-key "$NEXUS_NUGET_API_KEY"
+          done
