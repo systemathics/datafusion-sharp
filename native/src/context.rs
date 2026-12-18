@@ -14,9 +14,12 @@ pub struct SessionContextWrapper {
 
 impl SessionContextWrapper {
     fn new(runtime: crate::RuntimeHandle) -> Self {
+        let context = datafusion::prelude::SessionContext::new();
+        // parquet_metadata and parquet_dictionary: a file's footer and dictionaries, which a query on its rows cannot see
+        crate::parquet_functions::register(&context);
         Self {
             runtime,
-            inner: Arc::new(datafusion::prelude::SessionContext::new()),
+            inner: Arc::new(context),
         }
     }
 }

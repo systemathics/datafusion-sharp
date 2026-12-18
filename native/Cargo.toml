@@ -15,6 +15,7 @@ panic = "unwind"
 
 [dependencies]
 anyhow = "1.0.102"
+async-trait = "0.1.89"
 arrow-array = { version = "59.2.0", features = ["ffi"] }
 bytes = "1.11.1"
 datafusion = "55.2.0"

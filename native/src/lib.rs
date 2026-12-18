@@ -20,6 +20,7 @@ pub mod logger;
 mod mappers;
 pub mod memory_store;
 pub mod runtime;
+mod parquet_functions;
 
 pub use common::*;
 pub use error::*;
